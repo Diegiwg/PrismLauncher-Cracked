@@ -1,19 +1,10 @@
 {
   "dependencies": [
+    "cmark",
     {
       "name": "ecm",
       "host": true
     },
-    {
-      "name": "libqrencode",
-      "default-features": false
-    },
-    {
-      "name": "pkgconf",
-      "host": true
-    },
-
-    "cmark",
     {
       "name": "libarchive",
       "default-features": false,
@@ -24,6 +15,10 @@
         "lzo",
         "zstd"
       ]
+    },
+    {
+      "name": "libqrencode",
+      "default-features": false
     },
     "tomlplusplus",
     "zlib"

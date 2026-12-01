@@ -50,12 +50,12 @@
 #include "launch/LaunchTask.h"
 #include "launch/TaskStepWrapper.h"
 #include "launch/steps/CheckJava.h"
+#include "launch/steps/LaunchCommand.h"
 #include "launch/steps/LookupServerAddress.h"
-#include "launch/steps/PostLaunchCommand.h"
-#include "launch/steps/PreLaunchCommand.h"
 #include "launch/steps/QuitAfterGameStop.h"
 #include "launch/steps/TextPrint.h"
 
+#include "minecraft/auth/AccountList.h"
 #include "minecraft/launch/AutoInstallJava.h"
 #include "minecraft/launch/ClaimAccount.h"
 #include "minecraft/launch/CreateGameFolders.h"
@@ -78,10 +78,12 @@
 
 #include "icons/IconList.h"
 
+#include "mod/Mod.h"
 #include "mod/ModFolderModel.h"
 #include "mod/ResourcePackFolderModel.h"
 #include "mod/ShaderPackFolderModel.h"
 #include "mod/TexturePackFolderModel.h"
+#include "mod/DataPackFolderModel.h"
 
 #include "WorldList.h"
 
@@ -137,11 +139,14 @@
             for (int i = 0; i + 1 < envList.size(); i += 2) {
                 env.insert(envList[i], envList[i + 1]);
             }
-            return true;
+            break;
         }
     }
-#endif
+
+    return true;
+#else
     return false;
+#endif
 }
 
 // all of this because keeping things compatible with deprecated old settings
@@ -186,6 +191,8 @@ void MinecraftInstance::loadSpecificSettings()
     auto locationOverride = m_settings->registerSetting("OverrideJavaLocation", false);
     auto argsOverride = m_settings->registerSetting("OverrideJavaArgs", false);
     m_settings->registerSetting("AutomaticJava", false);
+    m_settings->registerSetting("UseLatestMinecraftVersion", false);
+    m_settings->registerSetting("UseLatestMinecraftVersionType", "release");
 
     if (auto global_settings = globalSettings()) {
         m_settings->registerOverride(global_settings->getSetting("JavaPath"), locationOverride);
@@ -218,6 +225,8 @@ void MinecraftInstance::loadSpecificSettings()
         m_settings->registerOverride(global_settings->getSetting("CustomOpenALPath"), nativeLibraryWorkaroundsOverride);
         m_settings->registerOverride(global_settings->getSetting("UseNativeGLFW"), nativeLibraryWorkaroundsOverride);
         m_settings->registerOverride(global_settings->getSetting("CustomGLFWPath"), nativeLibraryWorkaroundsOverride);
+        m_settings->registerOverride(global_settings->getSetting("UseNativeSDL"), nativeLibraryWorkaroundsOverride);
+        m_settings->registerOverride(global_settings->getSetting("CustomSDLPath"), nativeLibraryWorkaroundsOverride);
 
         // Performance related options
         auto performanceOverride = m_settings->registerSetting("OverridePerformance", false);
@@ -282,11 +291,6 @@ void MinecraftInstance::updateRuntimeContext()
     m_components->invalidateLaunchProfile();
 }
 
-QString MinecraftInstance::typeName() const
-{
-    return "Minecraft";
-}
-
 PackProfile* MinecraftInstance::getPackProfile() const
 {
     return m_components.get();
@@ -317,16 +321,32 @@ void MinecraftInstance::populateLaunchMenu(QMenu* menu)
 
     normalLaunchDemo->setEnabled(supportsDemo());
 
-    connect(normalLaunch, &QAction::triggered, [this] { APPLICATION->launch(this); });
-    connect(normalLaunchOffline, &QAction::triggered, [this] { APPLICATION->launch(this, LaunchMode::Offline); });
-    connect(normalLaunchDemo, &QAction::triggered, [this] { APPLICATION->launch(this, LaunchMode::Demo); });
+    connect(normalLaunch, &QAction::triggered, this, [this] { APPLICATION->launch(this); });
+    connect(normalLaunchOffline, &QAction::triggered, this, [this] { APPLICATION->launch(this, LaunchMode::Offline); });
+    connect(normalLaunchDemo, &QAction::triggered, this, [this] { APPLICATION->launch(this, LaunchMode::Demo); });
+
+    auto accounts = APPLICATION->accounts();
+    if (accounts->count() > 1) {
+        QMenu* launchAsMenu = menu->addMenu(tr("Launch &As"));
+        for (int i = 0; i < accounts->count(); i++) {
+            MinecraftAccountPtr account = accounts->at(i);
+            QAction* action = launchAsMenu->addAction(account->displayName());
+            if (auto face = account->getFace(); !face.isNull()) {
+                action->setIcon(face);
+            } else {
+                action->setIcon(QIcon::fromTheme("noaccount"));
+            }
+            connect(action, &QAction::triggered, this,
+                    [this, account] { APPLICATION->launch(this, LaunchMode::Normal, nullptr, account); });
+        }
+    }
 
     QString profilersTitle = tr("Profilers");
     menu->addSeparator()->setText(profilersTitle);
 
     auto profilers = new QActionGroup(menu);
     profilers->setExclusive(true);
-    connect(profilers, &QActionGroup::triggered, [this](QAction* action) {
+    connect(profilers, &QActionGroup::triggered, this, [this](QAction* action) {
         settings()->set("Profiler", action->data());
         emit profilerChanged();
     });
@@ -396,11 +416,6 @@ QString MinecraftInstance::modsRoot() const
     return FS::PathCombine(gameRoot(), "mods");
 }
 
-QString MinecraftInstance::modsCacheLocation() const
-{
-    return FS::PathCombine(instanceRoot(), "mods.cache");
-}
-
 QString MinecraftInstance::coreModsDir() const
 {
     return FS::PathCombine(gameRoot(), "coremods");
@@ -466,11 +481,6 @@ QDir MinecraftInstance::jarmodsPath() const
     return QDir(jarModsDir());
 }
 
-QDir MinecraftInstance::versionsPath() const
-{
-    return QDir::current().absoluteFilePath("versions");
-}
-
 QStringList MinecraftInstance::getClassPath()
 {
     QStringList jars, nativeJars;
@@ -503,7 +513,7 @@ static QString replaceTokensIn(const QString& text, const QMap<QString, QString>
     int lastCapturedEnd = 0;
     while (i.hasNext()) {
         QRegularExpressionMatch match = i.next();
-        result.append(text.mid(lastCapturedEnd, match.capturedStart()));
+        result.append(text.mid(lastCapturedEnd, match.capturedStart() - lastCapturedEnd));
         QString key = match.captured(1);
         auto iter = with.find(key);
         if (iter != with.end()) {
@@ -543,6 +553,7 @@ QStringList MinecraftInstance::extraArguments()
     {
         QString openALPath;
         QString glfwPath;
+        QString sdlPath;
 
         if (settings()->get("UseNativeOpenAL").toBool()) {
             openALPath = APPLICATION->m_detectedOpenALPath;
@@ -556,14 +567,23 @@ QStringList MinecraftInstance::extraArguments()
             if (!customPath.isEmpty())
                 glfwPath = customPath;
         }
+        if (settings()->get("UseNativeSDL").toBool()) {
+            sdlPath = APPLICATION->m_detectedSDLPath;
+            auto customPath = settings()->get("CustomSDLPath").toString();
+            if (!customPath.isEmpty())
+                sdlPath = customPath;
+        }
 
         QFileInfo openALInfo(openALPath);
         QFileInfo glfwInfo(glfwPath);
+        QFileInfo sdlInfo(sdlPath);
 
         if (!openALPath.isEmpty() && openALInfo.exists())
             list.append("-Dorg.lwjgl.openal.libname=" + openALInfo.absoluteFilePath());
         if (!glfwPath.isEmpty() && glfwInfo.exists())
             list.append("-Dorg.lwjgl.glfw.libname=" + glfwInfo.absoluteFilePath());
+        if (!sdlPath.isEmpty() && sdlInfo.exists())
+            list.append("-Dorg.lwjgl.sdl.libname=" + sdlInfo.absoluteFilePath());
     }
 
     return list;
@@ -583,14 +603,14 @@ QStringList MinecraftInstance::javaArguments()
     args.append(extraArguments());
 
     // OSX dock icon and name
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     args << "-Xdock:icon=icon.png";
     args << QString("-Xdock:name=\"%1\"").arg(windowTitle());
 #endif
     auto traits_ = traits();
     // HACK: fix issues on macOS with 1.13 snapshots
     // NOTE: Oracle Java option. if there are alternate jvm implementations, this would be the place to customize this for them
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (traits_.contains("FirstThreadOnMacOS")) {
         args << QString("-XstartOnFirstThread");
     }
@@ -923,11 +943,6 @@ QStringList MinecraftInstance::verboseDescription(AuthSessionPtr session, Minecr
                 return aName.localeAwareCompare(bName) < 0;
             });
             for (auto mod : modList) {
-                if (mod->type() == ResourceType::FOLDER) {
-                    out << u8"  [🖿] " + mod->fileinfo().completeBaseName() + " (folder)";
-                    continue;
-                }
-
                 if (mod->enabled()) {
                     out << u8"  [✔] " + mod->fileinfo().completeBaseName();
                 } else {
@@ -971,11 +986,14 @@ QStringList MinecraftInstance::verboseDescription(AuthSessionPtr session, Minecr
     auto settings = this->settings();
     bool nativeOpenAL = settings->get("UseNativeOpenAL").toBool();
     bool nativeGLFW = settings->get("UseNativeGLFW").toBool();
-    if (nativeOpenAL || nativeGLFW) {
+    bool nativeSDL = settings->get("UseNativeSDL").toBool();
+    if (nativeOpenAL || nativeGLFW || nativeSDL) {
         if (nativeOpenAL)
             out << "Using system OpenAL.";
         if (nativeGLFW)
             out << "Using system GLFW.";
+        if (nativeSDL)
+            out << "Using system SDL.";
         out << emptyLine;
     }
 
@@ -1070,6 +1088,12 @@ QMap<QString, QString> MinecraftInstance::makeProfileVarMapping(std::shared_ptr<
 
     result["library_directory"] = APPLICATION->metacache()->getBasePath("libraries");
 
+#ifdef Q_OS_WIN
+    result["classpath_separator"] = ";";
+#else
+    result["classpath_separator"] = ":";
+#endif
+
     return result;
 }
 
@@ -1088,7 +1112,9 @@ QString MinecraftInstance::getStatusbarDescription()
     QString mcVersion = m_components->getComponentVersion("net.minecraft");
     if (mcVersion.isEmpty()) {
         // Load component info if needed
-        m_components->reload(Net::Mode::Offline);
+        if (auto res = m_components->reload(Net::Mode::Offline); !res) {
+            qWarning() << "Failed to reload components:" << res.error();
+        }
         mcVersion = m_components->getComponentVersion("net.minecraft");
     }
 
@@ -1167,6 +1193,13 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         process->appendStep(step);
     }
 
+    // run pre-load command if that's needed, before the metadata is loaded
+    if (!getPreLoadCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPreLoadCommand(), tr("Pre-Load"));
+        step->setWorkingDirectory(gameRoot());
+        process->appendStep(step);
+    }
+
     // load meta
     {
         auto mode = session->launchMode != LaunchMode::Offline ? Net::Mode::Online : Net::Mode::Offline;
@@ -1182,8 +1215,8 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
     }
 
     // run pre-launch command if that's needed
-    if (getPreLaunchCommand().size()) {
-        auto step = makeShared<PreLaunchCommand>(pptr);
+    if (!getPreLaunchCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPreLaunchCommand(), tr("Pre-Launch"));
         step->setWorkingDirectory(gameRoot());
         process->appendStep(step);
     }
@@ -1238,8 +1271,8 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
     }
 
     // run post-exit command if that's needed
-    if (getPostExitCommand().size()) {
-        auto step = makeShared<PostLaunchCommand>(pptr);
+    if (!getPostExitCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPostExitCommand(), tr("Post-Launch"));
         step->setWorkingDirectory(gameRoot());
         process->appendStep(step);
     }

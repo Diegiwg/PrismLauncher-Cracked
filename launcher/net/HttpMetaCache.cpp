@@ -129,7 +129,7 @@ auto HttpMetaCache::resolveEntry(QString base, QString resource_path, QString ex
 
     // Get rid of old entries, to prevent cache problems
     auto current_time = QDateTime::currentSecsSinceEpoch();
-    if (entry->isExpired(current_time - (file_last_changed / 1000))) {
+    if (entry->isExpired(current_time - entry->m_last_refresh)) {
         qCWarning(taskNetLogC) << "[HttpMetaCache]"
                                << "Removing cache entry because of old age!";
         selected_base.entry_list.remove(resource_path);
@@ -221,36 +221,30 @@ auto HttpMetaCache::getBasePath(QString base) -> QString
 
 void HttpMetaCache::Load()
 {
-    if (m_index_file.isNull())
+    if (m_index_file.isNull()) {
         return;
+    }
 
     QFile index(m_index_file);
-    if (!index.open(QIODevice::ReadOnly))
-        return;
-
-    QJsonParseError parseError;
-    QJsonDocument json = QJsonDocument::fromJson(index.readAll(), &parseError);
-
-    // Fail if the JSON is invalid.
-    if (parseError.error != QJsonParseError::NoError) {
-        qCritical() << QString("Failed to parse HttpMetaCache file: %1 at offset %2")
-                           .arg(parseError.errorString(), QString::number(parseError.offset))
-                           .toUtf8();
+    if (!index.open(QIODevice::ReadOnly)) {
         return;
     }
 
-    // Make sure the root is an object.
-    if (!json.isObject()) {
-        qCritical() << "HttpMetaCache root should be an object.";
+    auto json = Json::requireObject(index.readAll(), "HttpMetaCache");
+
+    // Fail if the JSON is invalid or the root is not an object.
+    if (!json) {
+        qCritical() << json.error();
         return;
     }
 
-    auto root = json.object();
+    auto root = json.value();
 
     // check file version first
-    auto version_val = root["version"].toString();
-    if (version_val != "1")
+    auto versionVal = root["version"].toString();
+    if (versionVal != "1") {
         return;
+    }
 
     // read the entry array
     auto array = root["entries"].toArray();
@@ -274,6 +268,7 @@ void HttpMetaCache::Load()
         if (!foo->isEternal()) {
             foo->m_current_age = element_obj["current_age"].toDouble();
             foo->m_max_age = element_obj["max_age"].toDouble();
+            foo->m_last_refresh = element_obj["last_refresh"].toDouble();
         }
 
         // presumed innocent until closer examination
@@ -321,15 +316,15 @@ void HttpMetaCache::SaveNow()
             } else {
                 entryObj.insert("current_age", QJsonValue(double(entry->m_current_age)));
                 entryObj.insert("max_age", QJsonValue(double(entry->m_max_age)));
+                entryObj.insert("last_refresh", QJsonValue(double(entry->m_last_refresh)));
             }
             entriesArr.append(entryObj);
         }
     }
     toplevel.insert("entries", entriesArr);
 
-    try {
-        Json::write(toplevel, m_index_file);
-    } catch (const Exception& e) {
-        qCWarning(taskHttpMetaCacheLogC) << "Error writing cache:" << e.what();
+    auto res = Json::write(toplevel, m_index_file);
+    if (!res) {
+        qCWarning(taskHttpMetaCacheLogC) << "Error writing cache:" << res.error();
     }
 }
