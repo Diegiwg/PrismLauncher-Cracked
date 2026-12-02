@@ -318,8 +318,9 @@ void ResourcePage::versionListUpdated(const QModelIndex& index)
                 }
 
                 auto versionText = version.version;
-                if (version.version_type.isValid()) {
-                    versionText += QString(" [%1]").arg(version.version_type.toString());
+                const ModPlatform::IndexedVersionType versionType = version.version_type;
+                if (versionType.isValid()) {
+                    versionText += QString(" [%1]").arg(versionType.toString());
                 }
                 if (version.fileId == installedVersion) {
                     versionText += tr(" [installed]", "Mod version select");
