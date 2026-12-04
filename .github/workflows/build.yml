@@ -7,7 +7,6 @@ concurrency:
 on:
   merge_group:
     types: [checks_requested]
-  pull_request:
   workflow_call:
     inputs:
       build-type:
