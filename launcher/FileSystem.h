@@ -312,7 +312,7 @@ bool deletePath(QString path);
  */
 bool deleteContents(const QString& path);
 
-bool removeFiles(QStringList listFile);
+bool removeFiles(const QStringList& listFile);
 
 /**
  * Trash a folder / file
