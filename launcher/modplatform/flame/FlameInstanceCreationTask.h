@@ -72,11 +72,17 @@ class FlameCreationTask final : public InstanceTask {
     void executeTask() override;
 
    private slots:
-    void idResolverSucceeded(QEventLoop&);
-    void setupDownloadJob(QEventLoop&);
-    void copyBlockedMods(QList<BlockedMod> const& blocked_mods);
-    void validateOtherResources(QEventLoop& loop);
-    QString getVersionForLoader(QString uid, QString loaderType, QString version, QString mcVersion);
+    void idResolverSucceeded();
+    void setupDownloadJob();
+    void copyBlockedMods(const QList<BlockedMod>& blockedMods);
+    void validateOtherResources();
+    QString getVersionForLoader(const QString& uid, const QString& loaderType, const QString& version, const QString& mcVersion);
+    void finishInstall();
+
+   private:
+    void setManagedPack(BaseInstance* instance);
+
+    [[nodiscard]] bool promptForUntrustedMods();
 
    private:
     QWidget* m_parent = nullptr;

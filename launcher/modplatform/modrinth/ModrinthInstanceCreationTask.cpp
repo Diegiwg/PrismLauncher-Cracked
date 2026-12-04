@@ -573,37 +573,3 @@ void ModrinthCreationTask::finishInstall()
     }
     downloadFiles(m_newInstance.get());
 }
-
-bool ModrinthCreationTask::promptForUntrustedMods()
-{
-    if (m_trustedSource) {
-        return true;
-    }
-
-    QStringList untrustedMods;
-
-    for (const auto& file : m_files) {
-        for (const auto& url : file.downloads) {
-            if (url.scheme() != "https" || url.host() != BuildConfig.MODRINTH_DOWNLOAD_HOST) {
-                untrustedMods.append(file.path);
-                break;
-            }
-        }
-    }
-
-    const QDir mcDir{ FS::PathCombine(m_stagingPath, m_root_path) };
-    const QString modsPath{ FS::PathCombine(m_stagingPath, m_root_path, "mods") };
-    if (QDir(modsPath).exists()) {
-        QDirIterator iter{ modsPath, QDir::Files, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks };
-        while (iter.hasNext()) {
-            untrustedMods.append(mcDir.relativeFilePath(iter.next()));
-        }
-    }
-
-    if (untrustedMods.empty()) {
-        return true;
-    }
-
-    UntrustedModsDialog dialog{ untrustedMods, m_parent };
-    return dialog.exec() == QDialog::Accepted;
-}

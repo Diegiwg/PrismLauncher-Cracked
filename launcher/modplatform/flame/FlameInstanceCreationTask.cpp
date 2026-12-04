@@ -336,11 +336,47 @@ QString FlameCreationTask::getVersionForLoader(const QString& uid,
     return loaderVersion;
 }
 
-std::unique_ptr<MinecraftInstance> FlameCreationTask::createInstance()
+void FlameCreationTask::setManagedPack(BaseInstance* instance)
+{
+    // Don't add managed info to packs without an ID (most likely imported from ZIP)
+    if (!m_managedId.isEmpty()) {
+        instance->setManagedPack("flame", m_managedId, m_pack.name, m_managedVersionId, m_pack.version);
+    } else {
+        instance->setManagedPack("flame", "", name(), "", "");
+    }
+}
+
+bool FlameCreationTask::promptForUntrustedMods()
+{
+    if (m_trustedSource) {
+        return true;
+    }
+
+    QStringList untrustedMods;
+
+    const QDir mcDir{ FS::PathCombine(m_stagingPath, m_rootPath) };
+    const QString modsPath{ FS::PathCombine(m_stagingPath, m_rootPath, "mods") };
+    if (QDir(modsPath).exists()) {
+        for (const auto& entry :
+             QDirListing(modsPath, QDirListing::IteratorFlag::FilesOnly | QDirListing::IteratorFlag::ResolveSymlinks |
+                                       QDirListing::IteratorFlag::FollowDirSymlinks | QDirListing::IteratorFlag::Recursive)) {
+            untrustedMods.append(mcDir.relativeFilePath(entry.absoluteFilePath()));
+        }
+    }
+
+    if (untrustedMods.empty()) {
+        return true;
+    }
+
+    UntrustedModsDialog dialog{ untrustedMods, m_parent };
+    return dialog.exec() == QDialog::Accepted;
+}
+
+void FlameCreationTask::createInstance()
 {
     QEventLoop loop;
 
-    QString parent_folder(FS::PathCombine(m_stagingPath, "flame"));
+    QString parentFolder(FS::PathCombine(m_stagingPath, "flame"));
 
     const QString indexPath(FS::PathCombine(m_stagingPath, "manifest.json"));
     if (!m_pack.isLoaded) {
