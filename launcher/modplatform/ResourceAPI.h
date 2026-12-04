@@ -42,20 +42,21 @@
 #include <QList>
 #include <QString>
 
-#include <list>
 #include <optional>
 #include <utility>
 
 #include "../Version.h"
-
+#include "Result.h"
 #include "modplatform/ModIndex.h"
 #include "modplatform/ResourceType.h"
+#include "net/NetJob.h"
+#include "net/RPCSink.h"
 #include "tasks/Task.h"
 
 /* Simple class with a common interface for interacting with APIs */
 class ResourceAPI {
    public:
-    virtual ~ResourceAPI() = default;
+    static constexpr int SearchPageSize = 25;
 
     struct SortingMethod {
         // The index of the sorting method. Used to allow for arbitrary ordering in the list of methods.
@@ -65,14 +66,14 @@ class ResourceAPI {
         // Used by Modrinth in the API request.
         QString name;
         // The human-readable name of the sorting, used for display in the UI.
-        QString readable_name;
+        QString readableName;
     };
 
     template <typename T>
     struct Callback {
-        std::function<void(T&)> on_succeed;
-        std::function<void(const QString& reason, int network_error_code)> on_fail;
-        std::function<void()> on_abort;
+        std::function<void(T&)> onSucceed;
+        std::function<void(const QString& reason, int networkErrorCode)> onFail;
+        std::function<void()> onAbort;
     };
 
     struct SearchArgs {
@@ -83,9 +84,10 @@ class ResourceAPI {
         std::optional<SortingMethod> sorting;
         std::optional<ModPlatform::ModLoaderTypes> loaders;
         std::optional<std::vector<Version>> versions;
-        std::optional<ModPlatform::Side> side;
+        std::optional<ModPlatform::SideType> side;
         std::optional<QStringList> categoryIds;
         bool openSource{};
+        std::vector<ModPlatform::DisclosureType> excludeDisclosureTypes;
     };
 
     struct VersionSearchArgs {
@@ -95,10 +97,6 @@ class ResourceAPI {
         std::optional<ModPlatform::ModLoaderTypes> loaders;
         ModPlatform::ResourceType resourceType;
         bool includeChangelog{};
-    };
-
-    struct ProjectInfoArgs {
-        ModPlatform::IndexedPack::Ptr pack;
     };
 
     struct DependencySearchArgs {
@@ -113,47 +111,36 @@ class ResourceAPI {
     virtual auto getSortingMethods() const -> QList<SortingMethod> = 0;
 
    public slots:
-    virtual Task::Ptr searchProjects(SearchArgs&&, Callback<QList<ModPlatform::IndexedPack::Ptr>>&&) const;
 
-    virtual std::pair<Task::Ptr, QByteArray*> getProject(QString addonId, bool askRetry = true) const;
     virtual std::pair<Task::Ptr, QByteArray*> getProjects(QStringList addonIds) const = 0;
 
-    virtual Task::Ptr getProjectInfo(ProjectInfoArgs&&, Callback<ModPlatform::IndexedPack::Ptr>&&, bool askRetry = true) const;
-    Task::Ptr getProjectVersions(VersionSearchArgs&& args, Callback<QVector<ModPlatform::IndexedVersion>>&& callbacks) const;
-    virtual Task::Ptr getDependencyVersion(DependencySearchArgs&&, Callback<ModPlatform::IndexedVersion>&&) const;
+    Task::Ptr getProjectVersions(const VersionSearchArgs& args, const Callback<QVector<ModPlatform::IndexedVersion>>& callbacks) const;
+    virtual Task::Ptr getDependencyVersion(const DependencySearchArgs&, const Callback<ModPlatform::IndexedVersion>&) const;
+
+   public slots:
+
+    virtual Net::RPC::Spec<ModPlatform::IndexedPack> getProject(const QString& id) const = 0;
+    virtual std::optional<Net::RPC::Spec<bool>> getProjectExtra(ModPlatform::IndexedPack& /*pack*/) const { return {}; }
+    virtual Net::RPC::Spec<QList<ModPlatform::IndexedPack>> searchProjects(const SearchArgs& args) const = 0;
+
+    // helpers to omit the netJob stuff
+    std::pair<NetJob::Ptr, ModPlatform::IndexedPack*> getProjectTask(const QString& addonId,
+                                                                     bool loadExtra = false,
+                                                                     bool askRetry = true) const;
+    std::pair<NetJob::Ptr, QList<ModPlatform::IndexedPack>*> searchProjectsTask(const SearchArgs& args) const;
 
    protected:
-    inline QString debugName() const { return "External resource API"; }
+    ~ResourceAPI() = default;
 
-    QString mapMCVersionToModrinth(Version v) const;
-
-    QString getGameVersionsString(std::vector<Version> mcVersions) const;
+    virtual QString debugName() const { return "External resource API"; }
 
    public:
-    virtual auto getSearchURL(const SearchArgs& args) const -> std::optional<QString> = 0;
-    virtual auto getInfoURL(const QString& id) const -> std::optional<QString> = 0;
     virtual auto getVersionsURL(const VersionSearchArgs& args) const -> std::optional<QString> = 0;
     virtual auto getDependencyURL(const DependencySearchArgs& args) const -> std::optional<QString> = 0;
 
-    /** Functions to load data into a pack.
-     *
-     *  Those are needed for the same reason as documentToArray, and NEED to be re-implemented in the same way.
-     */
+    virtual Result<ModPlatform::IndexedVersion> loadIndexedPackVersion(QJsonObject& obj, ModPlatform::ResourceType) const = 0;
 
-    virtual void loadIndexedPack(ModPlatform::IndexedPack&, QJsonObject&) const = 0;
-    virtual ModPlatform::IndexedVersion loadIndexedPackVersion(QJsonObject& obj, ModPlatform::ResourceType) const = 0;
+    virtual std::pair<Task::Ptr, QByteArray*> getModCategories() const = 0;
 
-    /** Converts a JSON document to a common array format.
-     *
-     *  This is needed so that different providers, with different JSON structures, can be parsed
-     *  uniformally. You NEED to re-implement this if you intend on using the default callbacks.
-     */
-    virtual QJsonArray documentToArray(QJsonDocument& obj) const = 0;
-
-    /** Functions to load data into a pack.
-     *
-     *  Those are needed for the same reason as documentToArray, and NEED to be re-implemented in the same way.
-     */
-
-    virtual void loadExtraPackInfo(ModPlatform::IndexedPack&, QJsonObject&) const = 0;
+    virtual QList<ModPlatform::Category> loadModCategories(const QByteArray& response) const = 0;
 };
